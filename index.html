@@ -573,7 +573,7 @@
     async function signinToSupabase(dburl, email, publickey, password) {
       // signin to remote db
       try { remoteDb = window.supabase.createClient(dburl, publickey); }
-      catch (error) { alert(error); remoteDbCfg = false; renderExport(); }
+      catch (error) { alert(error); remoteDbCfg = false; renderExport(); return;}
       const { error } = await remoteDb.auth.signInWithPassword({ email: email, password: password });
       if (error) { alert(error.message); remoteDb = undefined; remoteDbCfg = false; renderExport(); }
       else {
@@ -583,6 +583,7 @@
       }
     }
     async function signOutSupabase() {
+      if (!remoteDb) return;
       const { error } = await remoteDb.auth.signOut()
       if (error) alert(error.message)
       else {
@@ -595,7 +596,13 @@
     async function connectRemoteDb(config) {
       // bring up a dialog to signin to a supabase db
       let d = el("dialog", {id: "dbsignin"}, 
-        el("form",
+        el("form", {onsubmit: async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          d.remove();
+          await signinToSupabase(fd.get("dburl"), fd.get("username"), fd.get("publickey"), fd.get("pw"));
+          renderExport();
+        }}, 
           el("label", {for:"dburl"}, "Supabase URL ending in .supabase.co"), 
           el("input", {type:"text", name: "dburl", value: config ? remoteDbCfg.dburl : null}),
           el("label", {for:"publickey"}, "Supabase publishable key starting with 'sb_publishable_...'"), 
@@ -604,18 +611,8 @@
           el("input", {type:"text", name: "username", autocomplete:"email",  value: config ? remoteDbCfg.email : null}),
           el("label", {for:"pw"}, "Supabase db user password"), 
           el("input", {type:"password", name: "pw", autocomplete:"current-password"}),
-          el("button", {class:"btn", type:"submit", onclick: () => {
-            remoteDbCfg = {} // this will make the call to renderExport render correctly
-            signinToSupabase(
-              $("input[name=dburl]").value, 
-              $("input[name=username]").value, 
-              $("input[name=publickey]").value, 
-              $("input[name=pw]").value
-            );
-            renderExport();
-            $("#dbsignin").remove();
-          }}, "sign in"),
-          el("button", {class: "btn secondary", onclick: () => {
+          el("button", {class:"btn", type:"submit"}, "sign in"),
+          el("button", {type: "button", class: "btn secondary", onclick: () => {
             remoteDbCfg = false
             signOutSupabase();
             renderExport();
@@ -879,10 +876,11 @@
       // form specific data fields
       function editFieldHtml(k, v) {
         let inputarea = {
-          string: el("input", {type: "text", value: String(v), id: `data-${k}-value`}),
-          number: el("input", {type: "number", value: v, id: `data-${k}-value`}),
-          boolean: el("input", {type: "checkbox", checked: v, id: `data-${k}-value`, class: "field check"})
+          string: el("input", {type: "text", value: String(v)}),
+          number: el("input", {type: "number", value: v}),
+          boolean: el("input", {type: "checkbox", class: "field check", ...(v ? {checked:""} : {})})
         }
+        let input = inputarea[typeof v]
         return el("div", { class: "kv" }, 
           el("span", {}, k),
           el("button", {class: "link danger", style: "float:right", "data-fieldname":k, onclick: (e) => {
@@ -890,11 +888,11 @@
             delete specificdivs[k];
           }}, "Remove"),
           el("select", {class: 'edit-field-type', name: `data-${k}-type`, onchange: (ch) => {
-            $(`#data-${k}-value`).replaceWith(inputarea[ch.target.value])
+            input.replaceWith(inputarea[ch.target.value]); input = inputarea[ch.target.value];
           }}, 
             ["number", "string", "boolean"].map(e => el("option", {value:e, ...((typeof v)===e ? {selected:""} : {})}, e))
           ),
-          inputarea[typeof v]
+          input
         )
       }
       const specificdivs = Object.fromEntries(Object.entries(rec.data).map(([k, v]) => [k, editFieldHtml(k, v)]))
@@ -970,8 +968,10 @@
                   await p(tx("records", "readwrite").delete(r.id)); 
                   await updateCount(); 
                   console.log(r)
-                  const { error } = await remoteDb.from("records").delete().eq("uid", r.uid)
-                  if (error) alert("failed to delete in cloud: " + error.message)
+                  if (remoteDb) {
+                    const { error } = await remoteDb.from("records").delete().eq("uid", r.uid)
+                    if (error) alert("failed to delete in cloud: " + error.message)
+                  }
                   renderRecords() 
                 } 
               }}, 
@@ -1005,24 +1005,30 @@
       const n = (prompt("Name for the new form:") || "").trim(); 
       if (!n) return;
       // new form
+      if (n in forms.list.map(f => f.name)) return alert('cannot reuse form name')
+      
       const f = { 
         id: uid(), 
         name: n, 
         fields: [{ id: uid(), label: "Note", type: "text" }] // default field
       };
       forms.list.push(f); 
-      forms.active = f.id; 
-      fields = f.fields; 
+      forms.active = f.id;
+      fields = f.fields;
       saveFields(); 
-      renderForm()
+      renderForm();
+      updateFormSelection();
     }
     function renameForm() {
       // handler to rename active form
-      const n = (prompt("Rename form:", cur().name) || "").trim(); 
+      const old = cur().name
+      const n = (prompt("Rename form:", old) || "").trim(); 
       if (!n) return;
+      if (n != old && forms.list.map(f => f.name).includes(n)) return alert('cannot reuse name ' + n)
       cur().name = n; 
       saveFields(); 
-      renderForm()
+      renderForm();
+      updateFormSelection();
     }
     function deleteForm() {
       // handler to delete current form 
@@ -1033,7 +1039,8 @@
       forms.active = forms.list[0].id; 
       fields = forms.list[0].fields; 
       saveFields(); 
-      renderForm()
+      renderForm();
+      updateFormSelection();
     }
     function renderForm() {
       // renders the Fields tab
@@ -1216,6 +1223,7 @@
           await saveFields(); 
           toast("Restored " + d.list.length + (d.list.length === 1 ? " form" : " forms")); 
           renderExport();
+          updateFormSelection();
         } catch (e) { 
           toast("That file isn’t a geologger form backup.") 
         }
@@ -1241,7 +1249,7 @@
         const { error } = await remoteDb.from("records").upsert(rows, { onConflict: "uid" });
         if (error) return toast("Sync failed: " + error.message);
         const store = tx("records", "readwrite");
-        chunk.forEach(r => store.put({ ...r, synced: true })); // update records in local db to be true
+        await chunk.forEach(r => store.put({ ...r, synced: true })); // update records in local db to be true
       }
       toast('synced')
     }
@@ -1298,8 +1306,15 @@
       scrollTo(0, 0)
     }
 
+    function updateFormSelection() {
+      $("#form-picker").replaceChildren( ...forms.list.map(f => el("option", { value: f.id }, f.name)) )
+      $("#form-picker").value = forms.active
+    }
+
     // the 'main' of the webapp, starts when opens
     (async () => {
+      // error reporting
+      window.addEventListener("unhandledrejection", e => toast("Something went wrong: " + (e.reason?.message || e.reason)));
       // connect to local indexedDb
       await openLocalDb();
 
@@ -1333,10 +1348,9 @@
       document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => show(b.dataset.v)));
       await updateCount();
 
-      // set up form selector TODO do i need the id?
-      $("#form-picker").append( ...forms.list.map(f => el("option", { value: f.id }, f.name)) )
+      // set up form selector
       $("#form-picker").addEventListener("change", formPicker)
-      $("#form-picker").value = forms.active
+      updateFormSelection();
 
       // default to log view
       show("log");
