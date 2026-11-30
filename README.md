@@ -1,5 +1,6 @@
 TODO
 
+- object orient
 - split out css and js files
 - comment and understand css
 - dbSync

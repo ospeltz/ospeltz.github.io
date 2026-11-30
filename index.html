@@ -93,6 +93,21 @@
       outline-offset: 2px
     }
 
+    .clock {
+      background: var(--card);
+      border: 1.5px solid var(--line);
+      /* border-left: 10px solid var(--line); */
+      border-radius: 10px;
+      padding: 6px 7px;
+      margin-bottom: 9px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px 14px;
+      align-items: baseline;
+      color: var(--text);
+      font-size: 4.0rem
+    }
+
     .gps {
       background: var(--card);
       border: 1.5px solid var(--line);
@@ -106,6 +121,10 @@
       align-items: baseline;
       color: var(--muted);
       font-size: .9rem
+    }
+
+    .speed {
+      float: right
     }
 
     .gps strong {
@@ -429,7 +448,7 @@
         padding-right: 0px;
       }
       /* moves the nav bar to the left, reclaiming vertical space */
-      nav{
+      /* nav{
         top:0;
         bottom:0;
         right:auto;
@@ -437,13 +456,13 @@
         flex-direction:column;
         border-top:0;
         border-right:1px solid var(--line)
-      }
-      nav button { 
+      } */
+      /* nav button { 
         padding:14px 12px;
         font-size:.85rem
-      }
-      /* hides the header in landscape */
-      header { display: none }
+      } */
+      /* hides the header and nav in landscape */
+      header, nav { display: none }
       /* keeps the main content out of the nav bar on left */
       main{ 
         padding-bottom: 0px;
@@ -531,6 +550,7 @@
       clearTimeout(tt); 
       tt = setTimeout(() => t.classList.remove("on"), 2600) 
     };
+    /* ---------- data definitions ------------- */
 
     /* ---------- storage (IndexedDB) ---------- */
     let localDb;
@@ -636,7 +656,7 @@
       note: "Long note", 
     };
     const DEBUG = location.hostname === "localhost";
-    let forms = null, fields = [], inputs = {}, kept ={}, fix = null, watchId = null, gpsMsg = "Searching for GPS…", currView = "log";
+    let forms = null, fields = [], inputs = {}, kept ={}, fix = null, watchId = null, gpsMsg = "Searching for GPS…", currView = "log", stops = null;
 
     /* ---------- GPS ---------- */
     function startGps() {
@@ -661,7 +681,8 @@
       if (watchId != null) { 
         // clears the location tracking to save battery
         navigator.geolocation.clearWatch(watchId); 
-        watchId = null 
+        watchId = null ;
+        fix = null;
       }
     }
     function paintGps() {
@@ -669,16 +690,22 @@
       const g = $("#gps"); if (!g) return;
       if (!fix) { 
         g.className = "gps"; 
-        g.textContent = gpsMsg; 
-        return 
+        g.textContent = gpsMsg;  
+      } else {
+        const c = fix.coords, acc = Math.round(c.accuracy), age = Math.round((Date.now() - fix.timestamp) / 1000);
+        g.className = "gps " + (acc <= 10 ? "good" : acc <= 30 ? "ok" : "poor");
+        g.replaceChildren(
+          el("strong", {}, "±" + acc + " m"), 
+          // el("span", { class: "coords" }, c.latitude.toFixed(4) + ", " + c.longitude.toFixed(4)), 
+          el("strong", {class: "speed"}, Math.round(c.speed || 0) + " mph"),
+          el("span", {}, age < 2 ? "just now" : age > 60 ? Math.round(age/60*100)/100 + " m ago" : age + " s ago")
+        )
       }
-      const c = fix.coords, acc = Math.round(c.accuracy), age = Math.round((Date.now() - fix.timestamp) / 1000);
-      g.className = "gps " + (acc <= 10 ? "good" : acc <= 30 ? "ok" : "poor");
-      g.replaceChildren(
-        el("strong", {}, "±" + acc + " m"), 
-        el("span", { class: "coords" }, c.latitude.toFixed(4) + ", " + c.longitude.toFixed(4)), 
-        el("span", {}, age < 2 ? "just now" : age > 60 ? Math.round(age/60*100)/100 + " m ago" : age + " s ago")
-      )
+      
+      const clock = $("#clock"); if (!clock) return;
+      const t = new Date().toLocaleTimeString("en-US", { hour12: false })
+      clock.replaceChildren(el("strong", {}, t))
+
     }
     // this tells the browser to call paintGps every 1 sec, returns an id that can be used to clearInterval()
     setInterval(paintGps, 1000);
@@ -783,6 +810,8 @@
       // renders the 'Log' tab
       inputs = {};
       mount(
+        // clock
+        el("div", {id: "clock", class: "clock" }), 
         // gps info bar
         el("div", { id: "gps", class: "gps" }, gpsMsg), 
         // populates the field inputs
@@ -792,7 +821,7 @@
       );
       paintGps()
     }
-    async function logPoint() {
+    async function logPoint(passive=false, passivedata={}) {
       // inserts the data on the active form into the db
       const b = $("#logbtn"); b.disabled = true;
 
@@ -816,6 +845,7 @@
           else if (f.type === "radio") data[f.label] = i.querySelector('input:checked')?.value
           else data[f.label] = i.value.trim()
         }
+        if (passive) Object.assign(data, passivedata)
         // uses shorthand functions to add to db
         await p(tx("records", "readwrite").add({ 
           uid: crypto.randomUUID(),
@@ -835,7 +865,8 @@
         await p(tx("meta","readwrite").put(kept,"kept")) // add kept fields to db
         toast("Logged, ±" + Math.round(c.accuracy) + " m");
         await updateCount(); 
-        renderLog(); // reload the Log screen
+        if (!passive) renderLog(); // reload the Log screen
+        else $("#logbtn").disabled = false
       } catch (e) {
         // some error occurred
         toast(e && e.code === 1 ? "Location is blocked for geologger." : "No GPS fix yet. Try again with a clear view of the sky.");
@@ -844,6 +875,182 @@
         b.textContent = "Log"
       }
     }
+    function haversine(lat1, lon1, lat2, lon2) {
+      // lat and lon in degrees
+      // return great circle distance in miles
+      const r = (deg) => deg * Math.PI * 2 / 360;
+      const cos = (th) => Math.cos(th)
+      let havtheta = (1 - cos(r(lat2-lat1)) + cos(r(lat1)) * cos(r(lat2)) * ( 1 - cos(r(lon2-lon1)) ) ) / 2;
+      let theta = 2 * Math.asin( Math.sqrt(havtheta) )
+      return theta * 3959; // radius of earth in miles
+    }
+
+    function passiveLog() {
+      // log when passing set points
+      // TODO dont hard code this
+      if (stops === null) {
+        stops = [
+          {name: '9th and Yampa - East', lat:40.485942, lon:-106.836737, rad:0.01},
+          {name: '13th and Gilpin', lat:40.488782, lon:-106.844456, rad:0.01},
+          {name: '13th and Critter Court', lat:40.491111, lon:-106.850003, rad:0.01},
+          {name: 'Animal Shelter', lat:40.489824, lon:-106.8508, rad:0.01},
+          {name: 'Transit Center of Operations', lat:40.4905115401148, lon:-106.848470872141, rad:0.01},
+          {name: 'Evans', lat:40.488391, lon:-106.846778, rad:0.01},
+          {name: 'Saratoga and Gilpin', lat:40.48707, lon:-106.844789, rad:0.01},
+          {name: 'Ice Rink', lat:40.481605, lon:-106.831587, rad:0.01},
+          {name: 'Howelson Hill Ski Lodge', lat:40.483376, lon:-106.837764, rad:0.01},
+          {name: 'Howelson Hill - Bike Path', lat:40.484653, lon:-106.837084, rad:0.01},
+          {name: '9th and Oak', lat:40.487793, lon:-106.834866, rad:0.01},
+          {name: '7th and Oak - West', lat:40.486305, lon:-106.83248, rad:0.01},
+          {name: '5th and Oak - West', lat:40.484973, lon:-106.830265, rad:0.01},
+          {name: 'High School', lat:40.485446, lon:-106.824734, rad:0.01},
+          {name: '7th and Oak - South', lat:40.486558, lon:-106.832628, rad:0.01},
+          {name: '8th and Aspen', lat:40.488906, lon:-106.831729, rad:0.01},
+          {name: '9th and Aspen', lat:40.489327, lon:-106.832914, rad:0.01},
+          {name: 'Yahmonite', lat:40.492206, lon:-106.833535, rad:0.01},
+          {name: 'Merritt', lat:40.49254, lon:-106.831141, rad:0.01},
+          {name: 'Laurel and Logan', lat:40.49042, lon:-106.829087, rad:0.01},
+          {name: 'Park and Grand', lat:40.491495, lon:-106.826923, rad:0.01},
+          {name: 'Park and Larimer', lat:40.491321, lon:-106.825989, rad:0.01},
+          {name: 'Missouri and Larimer', lat:40.489542, lon:-106.826241, rad:0.01},
+          {name: 'Missouri and Grand', lat:40.489561, lon:-106.827907, rad:0.01},
+          {name: '7th and Aspen', lat:40.48798, lon:-106.830941, rad:0.01},
+          {name: '7th and Pine', lat:40.486961, lon:-106.832006, rad:0.01},
+          {name: '10th and Oak', lat:40.488378, lon:-106.836221, rad:0.01},
+          {name: '12th and Bob Adams', lat:40.491246, lon:-106.837814, rad:0.01},
+          {name: 'Bristol Hall', lat:40.493078, lon:-106.840126, rad:0.01},
+          {name: 'Hill Hall', lat:40.493951, lon:-106.839906, rad:0.01},
+          {name: '12th and Oak', lat:40.489692, lon:-106.838313, rad:0.01},
+          {name: '10th and Oak', lat:40.488375, lon:-106.835969, rad:0.01},
+          {name: 'Western Conveinence', lat:40.4751088698806, lon:-106.825260716053, rad:0.01},
+          {name: 'Fox Creek Condos', lat:40.4730481863297, lon:-106.82243005437, rad:0.01},
+          {name: 'Mill Run Court', lat:40.472473, lon:-106.819633, rad:0.01},
+          {name: 'Sandhill Circle', lat:40.474708, lon:-106.82072, rad:0.01},
+          {name: 'Eagle Point', lat:40.4758891048097, lon:-106.82181865201, rad:0.01},
+          {name: 'Hillside Village Apartments', lat:40.4779394502659, lon:-106.819633425075, rad:0.01},
+          {name: 'Storm Mountain Court', lat:40.476531, lon:-106.817235, rad:0.01},
+          {name: 'Buena Vista', lat:40.4786329787334, lon:-106.823887334141, rad:0.01},
+          {name: 'Fish Creek Condos', lat:40.4807697629174, lon:-106.822749533638, rad:0.01},
+          {name: 'Cherry Drive', lat:40.4817312078099, lon:-106.817983964561, rad:0.01},
+          {name: 'Willet Court', lat:40.482507, lon:-106.816565, rad:0.01},
+          {name: '5th and Oak', lat:40.485221, lon:-106.830813, rad:0.01},
+          {name: 'Space Station', lat:40.485779, lon:-106.833184, rad:0.01},
+          {name: 'Strings', lat:40.45755, lon:-106.81559721, rad:0.01},
+          {name: 'Walton Creek & Hwy. 40', lat:40.45101, lon:-106.814262, rad:0.01},
+          {name: 'Lower Rockies', lat:40.459604, lon:-106.810357, rad:0.01},
+          {name: 'Upper Rockies', lat:40.460829, lon:-106.808312, rad:0.01},
+          {name: 'The Moraine Townhomes', lat:40.463332, lon:-106.808618, rad:0.01},
+          {name: 'Stmbt Blvd & Central Pk Dr', lat:40.461446, lon:-106.812309, rad:0.01},
+          {name: 'The Porches', lat:40.459827, lon:-106.812757, rad:0.01},
+          {name: 'Hayden Kum and Go - Westbound', lat:40.4948796867328, lon:-107.259453056407, rad:0.01},
+          {name: 'Milner US Hwy. 40 & Main St. - Westbound', lat:40.485774, lon:-107.021512, rad:0.01},
+          {name: 'Steamboat 2 - Westbound', lat:40.50522, lon:-106.908967, rad:0.01},
+          {name: 'Steamboat 2 - Eastbound', lat:40.505538, lon:-106.906132, rad:0.01},
+          {name: 'Milner US Hwy. 40 & Main St. - Eastbound', lat:40.485577, lon:-107.020553, rad:0.01},
+          {name: 'Hayden Kum and Go - Eastbound', lat:40.4947130692424, lon:-107.258936311698, rad:0.01},
+          {name: 'Regional Transit Facility', lat:40.514014985355, lon:-107.540026223948, rad:0.01},
+          {name: '4th and Ranney', lat:40.5122086654402, lon:-107.552568626155, rad:0.01},
+          {name: '1070 W. Victory Way', lat:40.514159, lon:-107.559768, rad:0.01},
+          {name: 'Mack Lane and West 2nd Street', lat:40.507892, lon:-107.562613, rad:0.01},
+          {name: 'Lamplighter Estate', lat:40.5067948802497, lon:-107.573417403449, rad:0.01},
+          {name: 'Clarion Inn', lat:40.5104351200796, lon:-107.57778334069, rad:0.01},
+          {name: 'Wickes Avenue', lat:40.5145579352756, lon:-107.595681481064, rad:0.01},
+          {name: 'Riford Road', lat:40.5145394009692, lon:-107.588134102662, rad:0.01},
+          {name: 'Loaf N Jug', lat:40.514593812114, lon:-107.574657212966, rad:0.01},
+          {name: '9th and County Road 7', lat:40.5210194, lon:-107.5759118, rad:0.01},
+          {name: 'Shadow Mountain', lat:40.5281951015215, lon:-107.581773458968, rad:0.01},
+          {name: '16th and Yampa', lat:40.5338701245765, lon:-107.546918605741, rad:0.01},
+          {name: '13th and Yampa', lat:40.5289585447173, lon:-107.546403528183, rad:0.01},
+          {name: 'West Theatre', lat:40.514387971862, lon:-107.546276161484, rad:0.01},
+          {name: 'Northwest Radiator', lat:40.5144093113663, lon:-107.5432861755, rad:0.01},
+          {name: 'Loggers Lane', lat:40.497615, lon:-106.853965, rad:0.01},
+          {name: 'Elk River Crossing', lat:40.501444, lon:-106.856505, rad:0.01},
+          {name: 'Lift Up', lat:40.4998111792309, lon:-106.857530772686, rad:0.01},
+          {name: 'Routt County Justice Center', lat:40.5009105003273, lon:-106.859185695648, rad:0.01},
+          {name: 'Shield Drive - Sheriffs Office', lat:40.5027900539295, lon:-106.860351883939, rad:0.01},
+          {name: 'Riverside Drive', lat:40.5028378379903, lon:-106.863404810428, rad:0.01},
+          {name: 'Riverside Plaza', lat:40.5038086241379, lon:-106.867519319057, rad:0.01},
+          {name: 'Snowbowl', lat:40.5040533579241, lon:-106.8708050251, rad:0.01},
+          {name: 'Steamboat Campground', lat:40.5049812987514, lon:-106.877391189336, rad:0.01},
+          {name: 'Downhill Drive', lat:40.5031198342238, lon:-106.864070681907, rad:0.01},
+          {name: 'Steamboat Motors', lat:40.5030030357847, lon:-106.860006451606, rad:0.01},
+          {name: 'Reserves', lat:40.502419, lon:-106.85663, rad:0.01},
+          {name: 'Elk River Road - Kamar Plaza', lat:40.5003598222526, lon:-106.85485124588, rad:0.01},
+          {name: 'Taylor Building', lat:40.4963438147188, lon:-106.852790638804, rad:0.01},
+          {name: 'Copper Mountain Estates', lat:40.49414, lon:-106.848831, rad:0.01},
+          {name: 'Dream Island', lat:40.4913260170284, lon:-106.842376291751, rad:0.01},
+          {name: '11th and Lincoln', lat:40.4883559567479, lon:-106.838165223598, rad:0.01},
+          {name: '9th and Lincoln', lat:40.4870626339247, lon:-106.835977882146, rad:0.01},
+          {name: '7th and Lincoln', lat:40.4858141661708, lon:-106.833844184875, rad:0.01},
+          {name: '5th and Lincoln', lat:40.4846064759195, lon:-106.831780225038, rad:0.01},
+          {name: '3rd and Lincoln', lat:40.4833039005058, lon:-106.829584836959, rad:0.01},
+          {name: 'Steamboat Square', lat:40.475566, lon:-106.826066, rad:0.01},
+          {name: 'Highpoint Drive', lat:40.469550344484, lon:-106.826137527823, rad:0.01},
+          {name: 'Sundance at Fish Creek', lat:40.4669986592572, lon:-106.825765371322, rad:0.01},
+          {name: 'Safeway', lat:40.4653518984882, lon:-106.824075579643, rad:0.01},
+          {name: 'The Pines Condominiums', lat:40.464227507036, lon:-106.821173429489, rad:0.01},
+          {name: 'City Market - Westbound', lat:40.462103, lon:-106.820679, rad:0.01},
+          {name: 'Resort Group', lat:40.4593644503239, lon:-106.819164454936, rad:0.01},
+          {name: 'Steamboat Boulevard', lat:40.4591625147207, lon:-106.813889354546, rad:0.01},
+          {name: 'Burgess Creek Road', lat:40.4595190409475, lon:-106.806620433926, rad:0.01},
+          {name: 'Dulany - Snowflower', lat:40.4556511072662, lon:-106.805359125137, rad:0.01},
+          {name: 'Ski Trail Ln - La Casa', lat:40.4553822161165, lon:-106.801780387759, rad:0.01},
+          {name: 'Sunrise - Yampa View', lat:40.4536785335215, lon:-106.799798905849, rad:0.01},
+          {name: 'Herbage', lat:40.4517334558389, lon:-106.799471676349, rad:0.01},
+          {name: 'Shadow Run', lat:40.4510497058187, lon:-106.808258593082, rad:0.01},
+          {name: 'Quality Inn', lat:40.4508047787459, lon:-106.814974844455, rad:0.01},
+          {name: 'La Quinta - Holiday Inn', lat:40.4484595568299, lon:-106.815656125545, rad:0.01},
+          {name: 'Homewood Suites', lat:40.4447752091801, lon:-106.815100908279, rad:0.01},
+          {name: 'Majestic Circle', lat:40.446227, lon:-106.815946, rad:0.01},
+          {name: 'Walton Pond - The Ponds', lat:40.4487866477393, lon:-106.817693263292, rad:0.01},
+          {name: 'Highway 40 On Ramp', lat:40.458841, lon:-106.823084, rad:0.01},
+          {name: 'Deer Creek - Walton Creek', lat:40.4507292593851, lon:-106.812257766723, rad:0.01},
+          {name: 'Walton Village', lat:40.4489759617193, lon:-106.811085641384, rad:0.01},
+          {name: 'Chinook Townhomes', lat:40.4479860120997, lon:-106.812260448932, rad:0.01},
+          {name: 'Whistler Village', lat:40.4469286889795, lon:-106.809554100036, rad:0.01},
+          {name: 'Mustang Run', lat:40.4463867534037, lon:-106.808626055717, rad:0.01},
+          {name: 'Woodbridge - Creekside', lat:40.4441801834016, lon:-106.808683723211, rad:0.01},
+          {name: 'Whistler Park', lat:40.4424808097658, lon:-106.80821031332, rad:0.01},
+          {name: 'Timothy Drive', lat:40.442803336834, lon:-106.805954575538, rad:0.01},
+          {name: 'Bear Drive', lat:40.4437862183241, lon:-106.805382594466, rad:0.01},
+          {name: 'Sunray Meadows - Sunburst', lat:40.447413, lon:-106.80522, rad:0.01},
+          {name: 'Alpine Ridge - Meadowlark', lat:40.4493841841202, lon:-106.804900467395, rad:0.01},
+          {name: 'Trappeurs Crossing', lat:40.4519130666307, lon:-106.805506646633, rad:0.01},
+          {name: 'Highmark', lat:40.4551816950711, lon:-106.805478483438, rad:0.01},
+          {name: 'Ski Times Square', lat:40.4599624028421, lon:-106.804500818252, rad:0.01},
+          {name: 'Gondola Transit Center', lat:40.4575542339771, lon:-106.806190609931, rad:0.01},
+          {name: 'Meadows Parking Lot', lat:40.4588726150826, lon:-106.814274787902, rad:0.01},
+          {name: 'Wildhorse Marketplace', lat:40.4592297572134, lon:-106.819333434104, rad:0.01},
+          {name: 'City Market - Eastbound', lat:40.4617103120227, lon:-106.821406781673, rad:0.01},
+          {name: 'Yampa Valley Medical Center', lat:40.4628602543217, lon:-106.814709305763, rad:0.01},
+          {name: 'The Pines Condominiums', lat:40.4639387537436, lon:-106.821241825819, rad:0.01},
+          {name: 'Pine Grove Center', lat:40.4651315110842, lon:-106.824054121971, rad:0.01},
+          {name: 'Walgreens', lat:40.465318, lon:-106.826378, rad:0.01},
+          {name: 'Visitors Center - Chamber Resort', lat:40.46746, lon:-106.826251, rad:0.01},
+          {name: 'The Flour Mill', lat:40.473945, lon:-106.826418, rad:0.01},
+          {name: '3rd and Lincoln', lat:40.4827122760736, lon:-106.829087287187, rad:0.01},
+          {name: '5th and Lincoln', lat:40.483986302211, lon:-106.831220984458, rad:0.01},
+          {name: '7th and Lincoln', lat:40.485246024055, lon:-106.833356022834, rad:0.01},
+          {name: '9th and Lincoln', lat:40.4865557016976, lon:-106.835537999868, rad:0.01},
+          {name: '11th and Lincoln', lat:40.4878480143209, lon:-106.83775216341, rad:0.01},
+          {name: '13th and Lincoln -The Library', lat:40.4892739152376, lon:-106.840160787105, rad:0.01},
+          {name: 'Dream Island', lat:40.4913668136446, lon:-106.843073666095, rad:0.01},
+          {name: 'Stockbridge', lat:40.493832923, lon:-106.850050092, rad:0.01},
+          {name: 'Selbe Apartments', lat:40.465546, lon:-106.820977, rad:0.01},
+          {name: 'Moffat Visitors Center', lat:40.519419, lon:-107.547171, rad:0.01},
+          {name: 'Twilight Lane', lat:40.462908, lon:-106.818988, rad:0.01},
+        ]
+      }
+      if (!fix) return;
+      let lat = fix.coords.latitude, lon = fix.coords.longitude, speed=fix.coords.speed, heading=fix.coords.heading;
+      const t0 = new Date()
+      stops.forEach(stop => {
+        if (haversine(stop.lat, stop.lon, lat, lon) < stop.rad) {
+          logPoint(true, {passive:true, speed, heading, triggername:stop.name})
+        }
+      });
+    }
+    setInterval(passiveLog, 1000);
 
     /* ---------- Points view ---------- */
     function editRecord(rec) {
