@@ -866,13 +866,17 @@ function restoreForms() {
         STATE.forms.list.push({
           id: uid(), // do i wanna redo the uid? or keep the old one? prob redo incase it matches an existing one
           name,
+          showClock: f.showClock || false,
+          usesTriggerPoints: f.usesTriggerPoints || false,
           fields: (Array.isArray(f.fields) ? f.fields : []).map(x => ({
             id: uid(),
             label: String(x.label || "Untitled"),
             type: TYPES[x.type] ? x.type : "text",
             options: Array.isArray(x.options) ? x.options.map(String) : [],
             keep: !!x.keep
-          }))
+          })),
+          // TODO add checking, should be in TriggerPoint def
+          triggerPoints: (Array.isArray(f.triggerPoints) ? f.triggerPoints : [])
         })
       }
       await saveForms();
