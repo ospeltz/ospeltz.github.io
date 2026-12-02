@@ -1,7 +1,9 @@
-const V = "geologger-v1";
+const V = "geologger-v2";
 const FILES = [
   "./", 
   "index.html", 
+  "style.css",
+  "app.js",
   "manifest.webmanifest", 
   "resources/icon-180.png", 
   "resources/icon-192.png", 
