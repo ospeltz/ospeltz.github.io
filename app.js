@@ -152,6 +152,8 @@ const STATE = {
   gpsWatchId: null, // an ID to the gpsFix that allows us to turn it off
   gpsMsg: "Searching for GPS",
   currView: 'log', // the tab currently being show
+  passiveLogIntervalId: null, // handle to the passiveLog interval so it can be altered
+  activeTrigger: null, // the TriggerPoint that resulted in the last passive log
 }
 
 /* ----------- data definitions ----------- */
@@ -238,7 +240,7 @@ function paintGps() {
     g.replaceChildren(
       el("strong", {}, "±" + acc + " m"),
       // el("span", { class: "coords" }, c.latitude.toFixed(4) + ", " + c.longitude.toFixed(4)), 
-      el("strong", { class: "speed" }, Math.round(c.speed || 0) * METERS_P_S_MPH + " mph"),
+      el("strong", { class: "speed" }, Math.round((c.speed || 0) * METERS_P_S_MPH) + " mph"),
       el("span", {}, age < 2 ? "just now" : age > 60 ? Math.round(age / 60 * 100) / 100 + " m ago" : age + " s ago")
     )
   }
@@ -359,14 +361,14 @@ function renderLog() {
     // populates the field inputs
     ...STATE.fields.map(fieldInput),
     // button to save data w location
-    el("button", { id: "logbtn", class: "btn", onclick: logPoint }, "Log")
+    el("button", { id: "logbtn", class: "btn", onclick: (e) => {logPoint()} }, "Log")
   );
   paintGps()
 }
-async function logPoint(passive = false, passivedata = {}) {
+async function logPoint(passive = false, passiveData = {}) {
   // inserts the data on the active form into the db
   const b = $("#logbtn"); b.disabled = true;
-
+  console.log({passive})
   try {
     if (!STATE.gpsFix || Date.now() - STATE.gpsFix.timestamp > 15000) {
       // location data is stale or unknown
@@ -387,7 +389,8 @@ async function logPoint(passive = false, passivedata = {}) {
       else if (f.type === "radio") data[f.label] = i.querySelector('input:checked')?.value
       else data[f.label] = i.value.trim()
     }
-    if (passive) Object.assign(data, passivedata)
+    // add passive Data
+    if (passive) Object.assign(data, passiveData)
     // uses shorthand functions to add to db
     await p(tx("records", "readwrite").add({
       uid: crypto.randomUUID(),
@@ -430,14 +433,18 @@ function haversine(lat1, lon1, lat2, lon2) {
 function passiveLog() {
   // log when passing set points
   if (!STATE.gpsFix) return;
+  if (STATE.currView !== 'log') return;
+  // console.log('hello')
+  let triggered = false;
   if (!!currForm().usesTriggerPoints) {
     let { latitude, longitude, heading, speed } = STATE.gpsFix.coords;
     (currForm().triggerPoints || []).forEach(tp => {
       let hSpan = 2 * tp.headingTolerance
       let hOffset = (( heading - (tp.heading - tp.headingTolerance) ) + 360) % 360 // difference between recorded heading and desired
       speed = speed * METERS_P_S_MPH
-      
       if (
+        // this triggerPoint has not already caused a passive Log
+        tp !== STATE.activeTrigger &&
         // heading on triggerPoint is either not set (user doesn't care) or falls into desired range
         (tp.heading === null || (hOffset <= hSpan && heading !== null)) &&
         // minspeed on triggerPoint is either not set (user doesn't care) or falls into desired range
@@ -445,12 +452,19 @@ function passiveLog() {
         // maxspeed, will log if speed is null
         (tp.maxSpeed === null || speed <= tp.maxSpeed) &&
         haversine(tp.lat, tp.lon, latitude, longitude) < tp.rad
-      ) logPoint(true, { passive: true, speed, heading, triggerName: tp.name })
+      ) {
+        STATE.activeTrigger = tp;
+        logPoint(true, { passive: true, speed, heading, triggerName: tp.name });
+        triggered = true;
+      }
     });
+    if (!triggered) {
+      console.log('over here', STATE.activeTrigger)
+      // if nothing triggered reset the active trigger
+      STATE.activeTrigger = null;
+    }
   }
 }
-// TODO clear this interval if there are no trigger points
-setInterval(passiveLog, 1000);
 
 /* ---------- Points view ---------- */
 function editRecord(rec) {
@@ -760,8 +774,17 @@ function renderForm() {
         currForm().usesTriggerPoints = e.target.checked;
         saveForms();
         renderForm();
+    }})), 
+    (currForm().usesTriggerPoints ? [
+      el("span", {}, "Interval to check (s)"),
+      el("input", {type: "number", value: currForm().autoLogInterval || 1, onchange: async (e) => {
+        currForm().autoLogInterval = Number(e.target.value);
+        await saveForms();
+        clearInterval(STATE.passiveLogIntervalId);
+        STATE.passiveLogIntervalId = setInterval(passiveLog, currForm().autoLogInterval * 1000)
       }})
-    ),
+    ] : null)
+    ,
     ...(currForm().usesTriggerPoints ? (currForm().triggerPoints || []).map(tp => {
       return el("div", {class: "frow"},
         TriggerPoint.renderEditDiv(tp),
@@ -1005,6 +1028,13 @@ function updateFormSelection() {
   }
   STATE.fields = currForm().fields;
   STATE.retainedValues = await p(tx("meta").get("kept")) || {};
+  if (currForm().usesTriggerPoints) {
+    if (typeof currForm().autoLogInterval !== 'number') {
+      currForm().autoLogInterval = 1
+      await saveForms()
+    }
+    STATE.passiveLogIntervalId = setInterval(passiveLog, currForm().autoLogInterval * 1000)
+  }
 
   // add functionality to nav buttons
   // any html attribute with data- is ignored by the browser and can be accessed in js by .dataset
