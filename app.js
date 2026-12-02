@@ -258,9 +258,9 @@ function fieldInput(f) {
   // creates a input area for the custom field on the Log view
   let i;
   // long note
-  if (f.type === "note") i = el("textarea", { rows: "3" });
-  else if (f.type === "number") i = el("input", { type: "number", inputmode: "decimal", step: "any" });
-  else if (f.type === "checkbox") i = el("input", { type: "checkbox" });
+  if (f.type === "note") i = el("textarea", { rows: "3",  id: 'field-'+f.id });
+  else if (f.type === "number") i = el("input", { type: "number", inputmode: "decimal", step: "any", id: 'field-'+f.id});
+  else if (f.type === "checkbox") i = el("input", { type: "checkbox",  id: 'field-'+f.id });
   else if (f.type === "counter") {
     i = el("div", { class: "counter" }); i.count = 0;
     const out = el("output", { "aria-live": "polite" }, "0");
@@ -285,7 +285,7 @@ function fieldInput(f) {
   }
   // dropdown choice
   else if (f.type === "choice") i = el(
-    "select", {},
+    "select", { id: 'field-'+f.id },
     // null option
     el("option", { value: "" }, "—"),
     // unpack opitions as option elements
@@ -301,6 +301,7 @@ function fieldInput(f) {
           el("input", {
             type: "radio",
             name: "radio-" + f.id,
+            id: 'field-'+f.id,
             value: o,
             // this fancy syntax will add the attribute "checked" only if n = 1
             ...(n === 0 && { "checked": "" })
@@ -312,7 +313,7 @@ function fieldInput(f) {
 
   }
   // short text
-  else i = el("input", { type: "text" });
+  else i = el("input", { type: "text",  id: 'field'+f.id });
   STATE.inputs[f.id] = i;
   // restore kept values from previous Log event
   if (f.id in STATE.retainedValues) {
@@ -679,7 +680,7 @@ function renderForm() {
     // map the existing fields for this form to their saved settings on the Fields tab
     STATE.fields.map((f, n) => {
       // field name
-      const lab = el("input", { type: "text", value: f.label, "aria-label": "Field name" });
+      const lab = el("input", { type: "text", value: f.label, name: "name-"+f.id, "aria-label": "Field name" });
       lab.addEventListener("change", () => {
         f.label = lab.value.trim() || "Untitled";
         saveForms()
@@ -687,7 +688,7 @@ function renderForm() {
       // drop down selector to select field type
       const sel = el(
         "select",
-        { "aria-label": "Field type" },
+        { "aria-label": "Field type", name: "type-"+f.id },
         Object.entries(TYPES).map(([k, t]) => el("option", { value: k }, t))
       );
       sel.value = f.type;
@@ -703,7 +704,7 @@ function renderForm() {
         // display in input text
         opt = el(
           "input",
-          { type: "text", value: (f.options || []).join(", "), placeholder: placeholderStr, "aria-label": "Choices" }
+          { type: "text", name: "options-"+f.id, value: (f.options || []).join(", "), placeholder: placeholderStr, "aria-label": "Choices" }
         );
         // store on object
         opt.addEventListener("change", () => {
